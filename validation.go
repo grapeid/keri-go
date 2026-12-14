@@ -439,16 +439,52 @@ var keriSchema = map[string][]string{
 	"rct": {"v", "t", "d", "i", "s"},
 }
 
+// messageTypes are the message types (the "t" field) a KERI message may carry,
+// as keripy's Ilks names them for the KERI protocol (keripy kering.Ilks; the
+// KERI specification, "Message type field"): the key events, the receipt, the
+// query, reply, exchange and routed messages, and the registry events. A JSON
+// object whose type is anything else is not a KERI message.
+var messageTypes = map[string]bool{
+	"icp": true, "rot": true, "ixn": true, "dip": true, "drt": true, "rct": true,
+	"qry": true, "rpy": true, "pro": true, "bar": true, "exn": true, "xip": true,
+	"vcp": true, "vrt": true, "iss": true, "rev": true, "bis": true, "brv": true,
+}
+
 // ParseEvent reads an event's bytes into the fields a check needs.
+//
+// It reads only what is a KERI message. The bytes must begin with the version
+// string, as the first field at its fixed offset, naming the KERI protocol (the
+// KERI specification, "Version string field": the version string is the first
+// field of every message, which is how a reader knows what it holds before it
+// reads anything else), and the message type must be one KERI defines. Any
+// other JSON object is refused here, however many of an event's field names it
+// happens to use: a signed statement that is not an event must never be read
+// as one.
 //
 // It does NOT decide whether the event is acceptable — that is ValidateEvent.
 // The split matters: parsing failing means "these bytes are not an event",
 // which is a different statement from "this event is not allowed", and a caller
 // that cannot tell them apart cannot tell a corrupt file from an attack.
 func ParseEvent(raw []byte) (*Event, error) {
+	proto, _, err := DetectVersion(raw)
+	if err != nil {
+		return nil, fmt.Errorf("not a KERI event: %w", err)
+	}
+	if proto != ProtocolKERI {
+		return nil, fmt.Errorf("not a KERI event: the version string names the %s protocol", proto)
+	}
 	fields, err := scanFields(raw)
 	if err != nil {
 		return nil, fmt.Errorf("not a readable event: %w", err)
+	}
+	// DetectVersion found the version string at the offset where the first
+	// field's value begins; this holds that it is that whole value, and not
+	// the start of a longer string that merely begins the same way.
+	if len(fields) == 0 || fields[0].Name != "v" {
+		return nil, fmt.Errorf("not a KERI event: its first field is not the version string")
+	}
+	if vs, ok := jsonString(fields[0].Value); !ok || versionPattern.FindString(vs) != vs {
+		return nil, fmt.Errorf("not a KERI event: its first field is not exactly a version string")
 	}
 	ev := &Event{Raw: raw, Fields: fields}
 	for _, f := range fields {
@@ -513,6 +549,9 @@ func ParseEvent(raw []byte) (*Event, error) {
 	}
 	if ev.Ilk == "" {
 		return nil, fmt.Errorf("the event does not say what type it is")
+	}
+	if !messageTypes[ev.Ilk] {
+		return nil, fmt.Errorf("not a KERI event: %q is not a KERI message type", ev.Ilk)
 	}
 	return ev, nil
 }
@@ -624,6 +663,13 @@ func validateEvent(fs *faults, raw []byte) *Event {
 	ev, err := ParseEvent(raw)
 	if err != nil {
 		fs.add(FaultMalformed, "%v", err)
+		// Bytes that carry a version string, only not as their first field,
+		// are most likely an event whose fields were put in another order,
+		// and that is said, so the cause is named and not only the symptom.
+		if loc := versionPattern.FindIndex(raw); loc != nil && loc[0] != versionFieldOffset {
+			fs.add(FaultFieldOrder, "the version string is not the first field; field order is "+
+				"part of what the identifier digests, so this is a different event")
+		}
 		return nil
 	}
 	fs.at(fmt.Sprintf("%s at sn %d", ev.Ilk, ev.SN))
