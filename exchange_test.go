@@ -137,7 +137,7 @@ func TestOnlyTheSenderSignsAnExchangeMessage(t *testing.T) {
 
 func TestAnExchangeMessageNamesItsRecipientOnceAndCannotNameAnother(t *testing.T) {
 	if _, err := BuildExchange(ExchangeInput{Sender: "BK8Go-MpFxTk81bBnJsVzRlR7G5mYqp3vgdUfyiTgzQd",
-		Recipient: "EBHuxd-8Q6mUp5q7sGdnKq3m-hz5G0rkPEUZ6Ihm-JvB", DT: "d", Route: "/r",
+		Recipient: "EBHuxd-8Q6mUp5q7sGdnKq3m-hz5G0rkPEUZ6Ihm-JvB", DT: "2026-11-14T12:00:00.000000+00:00", Route: "/r",
 		Data: json.RawMessage(`{"i":"Eother"}`)}); err == nil {
 		t.Fatal("content named a recipient of its own")
 	}
@@ -152,7 +152,7 @@ func TestAnExchangeMessageNamesItsRecipientOnceAndCannotNameAnother(t *testing.T
 // holding either could not be keripy's bytes: it is refused, not built apart.
 func TestAnExchangeMessageHoldingALineSeparatorIsRefused(t *testing.T) {
 	for _, r := range []string{" ", " "} {
-		if _, err := BuildExchange(ExchangeInput{Sender: "BK8Go-MpFxTk81bBnJsVzRlR7G5mYqp3vgdUfyiTgzQd", DT: "d", Route: "/r",
+		if _, err := BuildExchange(ExchangeInput{Sender: "BK8Go-MpFxTk81bBnJsVzRlR7G5mYqp3vgdUfyiTgzQd", DT: "2026-11-14T12:00:00.000000+00:00", Route: "/r",
 			Data: json.RawMessage(`{"a":"x` + r + `y"}`)}); err == nil {
 			t.Errorf("built a message holding %q", r)
 		}
