@@ -98,6 +98,10 @@ const (
 	// is, an entry that is not a canonical non-transferable identifier, or one
 	// witness named twice.
 	FaultWitnessListInvalid FaultKind = "witness-list-invalid"
+	// FaultTooManyWitnessNames is a log whose witness lists together name more
+	// witnesses than are checked (see mostWitnessNames). It is no verdict on
+	// who wrote the log: nothing from that event on was judged.
+	FaultTooManyWitnessNames FaultKind = "too-many-witness-names"
 	// FaultKeyListInvalid is an establishment event that lists one signing key
 	// twice in k, or one next-key digest twice in n, so that one key could
 	// count twice toward a threshold.
@@ -936,6 +940,7 @@ func checkThresholds(fs *faults, ev *Event) {
 //     Whether the keys that actually signed do is ValidateSignedKEL's
 //     question, because it needs the signatures
 //   - a rotation's witness changes refer to witnesses that are actually there
+//   - the witness lists together name at most mostWitnessNames witnesses
 //
 // Two things it deliberately does NOT check, stated here because a caller who
 // mistook this verdict for either of them would be trusting something nobody
@@ -967,6 +972,11 @@ func ValidateKEL(events [][]byte) error {
 		}
 		fs.at(fmt.Sprintf("event %d (%s at sn %d)", idx, ev.Ilk, ev.SN))
 		state = advance(fs, state, ev, nil, false).state
+		if fs.count[FaultTooManyWitnessNames] > 0 {
+			// The list in force is not known from here on, so nothing after
+			// it can be judged.
+			return fs.err()
+		}
 	}
 	return fs.err()
 }
