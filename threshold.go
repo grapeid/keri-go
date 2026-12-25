@@ -1,9 +1,11 @@
 package keri
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,11 +52,22 @@ type parsedThreshold struct {
 // thresholdElement is one entry of a weighted clause.
 type thresholdElement struct {
 	// weight is what this element contributes to its clause when it is met.
-	weight *big.Rat
+	weight weight
 	// set is nil for a bare weight, which belongs to one key and is met when
 	// that key signs. Otherwise it is the weights of a nested set, one per key,
 	// and the element is met when the signed ones sum to at least one.
-	set []*big.Rat
+	set []weight
+}
+
+// weight is one weight as an exact fraction in lowest terms, no more than one.
+type weight struct{ num, den uint64 }
+
+// String writes a weight as the reference does: "1/2", or "0" and "1" bare.
+func (w weight) String() string {
+	if w.den == 1 {
+		return strconv.FormatUint(w.num, 10)
+	}
+	return strconv.FormatUint(w.num, 10) + "/" + strconv.FormatUint(w.den, 10)
 }
 
 // keys is how many consecutive keys this element weighs.
@@ -64,8 +77,6 @@ func (e thresholdElement) keys() int {
 	}
 	return len(e.set)
 }
-
-var ratOne = big.NewRat(1, 1)
 
 // parseThreshold reads a kt or nt value as it appears in an event.
 //
@@ -171,7 +182,7 @@ func parseThresholdElement(item json.RawMessage) (thresholdElement, error) {
 		return thresholdElement{}, fmt.Errorf("the weighted set %q weighs no keys, so it can "+
 			"never be met", fields[0].Name)
 	}
-	set := make([]*big.Rat, 0, len(inner))
+	set := make([]weight, 0, len(inner))
 	for _, s := range inner {
 		r, err := parseWeight(s)
 		if err != nil {
@@ -187,7 +198,7 @@ func parseThresholdElement(item json.RawMessage) (thresholdElement, error) {
 // Only whole numbers and n/d ratios are accepted. A decimal like "0.5" is
 // refused rather than rounded, matching the reference, because two spellings of
 // the same weight would otherwise digest differently.
-func parseWeight(s string) (*big.Rat, error) {
+func parseWeight(s string) (weight, error) {
 	num, den := s, "1"
 	if i := strings.IndexByte(s, '/'); i >= 0 {
 		num, den = s[:i], s[i+1:]
@@ -195,17 +206,20 @@ func parseWeight(s string) (*big.Rat, error) {
 	n, err1 := strconv.ParseUint(num, 10, 64)
 	d, err2 := strconv.ParseUint(den, 10, 64)
 	if err1 != nil || err2 != nil {
-		return nil, fmt.Errorf("%q is not a weight; weights are written as a whole number "+
+		return weight{}, fmt.Errorf("%q is not a weight; weights are written as a whole number "+
 			"or a fraction such as \"1/2\"", s)
 	}
 	if d == 0 {
-		return nil, fmt.Errorf("the weight %q has a denominator of zero", s)
+		return weight{}, fmt.Errorf("the weight %q has a denominator of zero", s)
 	}
-	r := new(big.Rat).SetFrac(new(big.Int).SetUint64(n), new(big.Int).SetUint64(d))
-	if r.Cmp(ratOne) > 0 {
-		return nil, fmt.Errorf("the weight %q is not between 0 and 1", s)
+	if n > d {
+		return weight{}, fmt.Errorf("the weight %q is not between 0 and 1", s)
 	}
-	return r, nil
+	common, rest := d, n
+	for rest != 0 {
+		common, rest = rest, common%rest
+	}
+	return weight{num: n / common, den: d / common}, nil
 }
 
 // slots is how many keys a weighted threshold weighs, one per bare weight and
@@ -228,30 +242,80 @@ func (t *parsedThreshold) reachable() error {
 		return nil
 	}
 	for i, c := range t.clauses {
-		top := new(big.Rat)
+		top := make([]weight, 0, len(c))
 		for _, e := range c {
 			if e.set != nil {
-				if sum := sumRats(e.set); sum.Cmp(ratOne) < 0 {
+				if sum := belowOne(e.set); sum != nil {
 					return fmt.Errorf("the weighted set %s in clause %d sums to %s, which never "+
-						"reaches 1", ratString(e.weight), i, sum.RatString())
+						"reaches 1", e.weight, i, sum)
 				}
 			}
-			top.Add(top, e.weight)
+			top = append(top, e.weight)
 		}
-		if top.Cmp(ratOne) < 0 {
+		if sum := belowOne(top); sum != nil {
 			return fmt.Errorf("the weights in clause %d sum to %s, which never reaches 1, so "+
-				"no set of signatures could ever satisfy it", i, top.RatString())
+				"no set of signatures could ever satisfy it", i, sum)
 		}
 	}
 	return nil
 }
 
-func sumRats(rs []*big.Rat) *big.Rat {
-	sum := new(big.Rat)
-	for _, r := range rs {
-		sum.Add(sum, r)
+// fraction is an exact sum of weights.
+type fraction struct{ num, den *big.Int }
+
+// belowOne answers whether weights fall short of one, exactly: it is nil when
+// their sum is one or more, and the sum when it is less.
+//
+// Weights of one denominator are added first, and the sums of different ones in
+// pairs, then the pairs in pairs, over the product of their denominators.
+func belowOne(weights []weight) *fraction {
+	sorted := slices.Clone(weights)
+	slices.SortFunc(sorted, func(a, b weight) int { return cmp.Compare(a.den, b.den) })
+	var sums []fraction
+	for i := 0; i < len(sorted); {
+		den, num := sorted[i].den, uint64(0)
+		for ; i < len(sorted) && sorted[i].den == den; i++ {
+			if sorted[i].num >= den-num {
+				return nil
+			}
+			num += sorted[i].num
+		}
+		if num > 0 {
+			sums = append(sums, fraction{new(big.Int).SetUint64(num), new(big.Int).SetUint64(den)})
+		}
 	}
-	return sum
+	if len(sums) == 0 {
+		return &fraction{new(big.Int), big.NewInt(1)}
+	}
+	for len(sums) > 1 {
+		half := sums[:0]
+		for i := 0; i+1 < len(sums); i += 2 {
+			a, b := sums[i], sums[i+1]
+			num := new(big.Int).Mul(a.num, b.den)
+			num.Add(num, new(big.Int).Mul(b.num, a.den))
+			den := new(big.Int).Mul(a.den, b.den)
+			if num.Cmp(den) >= 0 {
+				return nil
+			}
+			half = append(half, fraction{num, den})
+		}
+		if len(sums)%2 == 1 {
+			half = append(half, sums[len(sums)-1])
+		}
+		sums = half
+	}
+	return &sums[0]
+}
+
+// String writes the sum in lowest terms where that is short, and otherwise says
+// only what matters about it.
+func (f *fraction) String() string {
+	if f.den.BitLen() <= 1024 {
+		if s := new(big.Rat).SetFrac(f.num, f.den).RatString(); len(s) <= 100 {
+			return s
+		}
+	}
+	return "less than 1"
 }
 
 // exceeds reports whether this threshold can never be met by n keys, and says
@@ -308,27 +372,27 @@ func (t *parsedThreshold) satisfiedBy(at map[int]bool) bool {
 	}
 	offset := 0
 	for _, c := range t.clauses {
-		clause := new(big.Rat)
+		var clause []weight
 		for _, e := range c {
 			if e.set == nil {
 				if at[offset] {
-					clause.Add(clause, e.weight)
+					clause = append(clause, e.weight)
 				}
 				offset++
 				continue
 			}
-			inner := new(big.Rat)
+			var inner []weight
 			for _, w := range e.set {
 				if at[offset] {
-					inner.Add(inner, w)
+					inner = append(inner, w)
 				}
 				offset++
 			}
-			if inner.Cmp(ratOne) >= 0 {
-				clause.Add(clause, e.weight)
+			if belowOne(inner) == nil {
+				clause = append(clause, e.weight)
 			}
 		}
-		if clause.Cmp(ratOne) < 0 {
+		if belowOne(clause) != nil {
 			return false
 		}
 	}
@@ -383,15 +447,15 @@ func (t *parsedThreshold) render() json.RawMessage {
 				b.WriteByte(',')
 			}
 			if e.set == nil {
-				b.WriteString(strconv.Quote(ratString(e.weight)))
+				b.WriteString(strconv.Quote(e.weight.String()))
 				continue
 			}
-			b.WriteString("{" + strconv.Quote(ratString(e.weight)) + ":[")
+			b.WriteString("{" + strconv.Quote(e.weight.String()) + ":[")
 			for j, w := range e.set {
 				if j > 0 {
 					b.WriteByte(',')
 				}
-				b.WriteString(strconv.Quote(ratString(w)))
+				b.WriteString(strconv.Quote(w.String()))
 			}
 			b.WriteString("]}")
 		}
@@ -411,9 +475,6 @@ func (t *parsedThreshold) render() json.RawMessage {
 	}
 	return json.RawMessage(b.String())
 }
-
-// ratString writes a weight as the reference does: "1/2", or "0" and "1" bare.
-func ratString(r *big.Rat) string { return r.RatString() }
 
 // -----------------------------------------------------------------------------
 // Building: thresholds as a caller supplies them
