@@ -3,6 +3,8 @@ package keri
 import (
 	"crypto/ed25519"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // Verifying a key log against the key state it establishes.
@@ -56,7 +58,8 @@ type SignedKELResult struct {
 type EventWitnessing struct {
 	SN  uint64
 	Ilk string
-	// Witnesses is the list the signatures' indexes point into.
+	// Witnesses is the list the signatures' indexes point into. Events that
+	// share a witness list share this slice.
 	Witnesses []string
 	// Threshold is the witness threshold (toad) in force for this event.
 	Threshold uint64
@@ -271,18 +274,17 @@ func checkPriorNextOpened(fs *faults, ev *Event, verified []indexedSig,
 }
 
 // countWitnessSignatures judges an event's witness-indexed signatures against
-// the witness list and threshold in force for it.
+// the witness list and threshold st has in force for it.
 //
 // Each witness counts once: by its place in the list, and by its key, which
 // checkWitnessIdentifiers has already made one per place. This is stricter than
 // keripy 1.3.6, which removes only byte-identical signatures before counting,
 // so one witness's signature attached as A0 and again as B0 counts twice there.
-func countWitnessSignatures(ev *Event, groups []attachment, witnesses []string,
-	toad uint64) EventWitnessing {
-
+func countWitnessSignatures(ev *Event, groups []attachment, st *KeyState) EventWitnessing {
+	witnesses := st.witnesses
 	w := EventWitnessing{
-		SN: ev.SN, Ilk: ev.Ilk, Threshold: toad,
-		Witnesses: append([]string(nil), witnesses...),
+		SN: ev.SN, Ilk: ev.Ilk, Threshold: st.toad,
+		Witnesses: st.reported,
 	}
 	signed := make(map[int]bool)
 	byKey := make(map[string]bool)
@@ -308,11 +310,9 @@ func countWitnessSignatures(ev *Event, groups []attachment, witnesses []string,
 			signed[sig.Index], byKey[key] = true, true
 		}
 	}
-	for i, name := range witnesses {
-		if signed[i] {
-			w.Signed = append(w.Signed, name)
-		}
+	for _, i := range slices.Sorted(maps.Keys(signed)) {
+		w.Signed = append(w.Signed, witnesses[i])
 	}
-	w.Met = uint64(len(w.Signed)) >= toad
+	w.Met = uint64(len(w.Signed)) >= st.toad
 	return w
 }

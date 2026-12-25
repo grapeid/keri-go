@@ -1,6 +1,9 @@
 package keri
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Verifying one key event against the key state it follows.
 //
@@ -44,6 +47,10 @@ type KeyState struct {
 
 	witnesses []string
 	toad      uint64
+	// reported is witnesses as EventWitnessing.Witnesses gives it out: one
+	// copy for all the events that share the list. A caller may write to it,
+	// so nothing is judged by it.
+	reported []string
 
 	// delegated is whether the identity was founded by a delegated inception,
 	// which decides the only kind of rotation it may make.
@@ -157,8 +164,13 @@ func advance(fs *faults, prev *KeyState, ev *Event, groups []attachment,
 		if prev != nil {
 			current = prev.witnesses
 		}
-		checkWitnessChange(fs, ev, current)
-		st.witnesses = applyWitnessChange(current, ev)
+		// A rotation that changes no witness leaves the list as it was, and
+		// shares it.
+		if len(ev.WitnessCut)+len(ev.WitnessAdd) > 0 {
+			checkWitnessChange(fs, ev, current)
+			st.witnesses = applyWitnessChange(current, ev)
+			st.reported = reportedList(st.witnesses)
+		}
 		if ev.HasTOAD && ev.TOAD > uint64(len(st.witnesses)) {
 			fs.add(FaultTOADExceedsWitnesses, "the rotation sets a witness parsedThreshold of "+
 				"%d against %d witnesses", ev.TOAD, len(st.witnesses))
@@ -167,6 +179,7 @@ func advance(fs *faults, prev *KeyState, ev *Event, groups []attachment,
 	if ev.Establishment() {
 		if !rotation {
 			st.witnesses = append([]string(nil), ev.Witnesses...)
+			st.reported = reportedList(st.witnesses)
 		}
 		st.keys, st.threshold = ev.Keys, ev.SigThreshold
 		st.next, st.nextThreshold = ev.NextDigest, ev.NextThreshold
@@ -181,7 +194,7 @@ func advance(fs *faults, prev *KeyState, ev *Event, groups []attachment,
 	// signatures against. What makes them more than self-asserted, for a
 	// rotation, is that the keys which signed open enough of the previous
 	// commitment.
-	w := countWitnessSignatures(ev, groups, st.witnesses, st.toad)
+	w := countWitnessSignatures(ev, groups, st)
 	if len(st.keys) == 0 {
 		fs.add(FaultMalformed, "the %s at sn %d has no key state to check against, "+
 			"because no establishment event preceded it", ev.Ilk, ev.SN)
@@ -197,6 +210,12 @@ func advance(fs *faults, prev *KeyState, ev *Event, groups []attachment,
 		checkPriorNextOpened(fs, ev, verified, committed, th)
 	}
 	return step{state: st, witnessing: w, signatures: onePerKey(ev, verified, committed)}
+}
+
+// reportedList is a copy of witnesses to give out, with no room behind it, so
+// callers who append to the lists of two events do not write over each other.
+func reportedList(witnesses []string) []string {
+	return slices.Clip(append([]string(nil), witnesses...))
 }
 
 // onePerKey is one verified signature for each key that signed, as attached.
@@ -428,7 +447,7 @@ func (r *SignedKELResult) repeat(fs *faults, ev *Event, groups []attachment,
 	held *KeyState) (*Admission, error) {
 
 	verified, _ := verifyControllerSignatures(fs, ev, groups, held.keys)
-	w := countWitnessSignatures(ev, groups, held.witnesses, held.toad)
+	w := countWitnessSignatures(ev, groups, held)
 	if err := fs.err(); err != nil {
 		return nil, err
 	}
@@ -455,7 +474,7 @@ func (r *SignedKELResult) withWitnesses(sn uint64, w EventWitnessing) *SignedKEL
 	}
 	merged := was
 	merged.Signed = nil
-	for _, name := range was.Witnesses {
+	for _, name := range r.states[sn].witnesses {
 		if signed[name] {
 			merged.Signed = append(merged.Signed, name)
 		}
