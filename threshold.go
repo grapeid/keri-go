@@ -388,7 +388,7 @@ func (t *parsedThreshold) satisfiedBy(at map[int]bool) bool {
 				}
 				offset++
 			}
-			if belowOne(inner) == nil {
+			if len(inner) > 0 && belowOne(inner) == nil {
 				clause = append(clause, e.weight)
 			}
 		}

@@ -1006,19 +1006,19 @@ func checkPrecommitment(fs *faults, ev *Event, committed []string, th *parsedThr
 		fs.add(FaultKeyNotPrecommitted, "a rotation must present the keys it is rotating to")
 		return
 	}
-	places := make(map[string][]int, len(committed))
-	for i, d := range committed {
-		places[d] = append(places[d], i)
-	}
-	openable := make(map[int]bool, len(ev.Keys))
+	listed := make(map[string]bool, len(ev.Keys))
 	for _, key := range ev.Keys {
 		digest, err := Blake3SAID([]byte(key))
 		if err != nil {
 			fs.add(FaultKeyNotPrecommitted, "the key %s could not be digested: %v", key, err)
 			continue
 		}
-		for _, p := range places[digest] {
-			openable[p] = true
+		listed[digest] = true
+	}
+	openable := make(map[int]bool, len(ev.Keys))
+	for i, d := range committed {
+		if listed[d] {
+			openable[i] = true
 		}
 	}
 	if !th.satisfiedBy(openable) {
@@ -1026,8 +1026,21 @@ func checkPrecommitment(fs *faults, ev *Event, committed []string, th *parsedThr
 			"could open only %d of the %d keys the previous establishment event committed "+
 			"to (%s), which does not meet the next threshold it set, so whoever holds "+
 			"these keys cannot take over this identity", len(openable), len(committed),
-			strings.Join(committed, ", "))
+			firstOf(committed))
 	}
+}
+
+// mostNames is how many digests a reason names: few enough that the sentence
+// around them stays whole within mostOfAReason.
+const mostNames = 15
+
+// firstOf is names for a reason: the first of them, and how many more there are.
+func firstOf(names []string) string {
+	more := len(names) - mostNames
+	if more <= 0 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:mostNames], ", "), more)
 }
 
 // checkWitnessIdentifiers holds each witness list an event names to two rules:
