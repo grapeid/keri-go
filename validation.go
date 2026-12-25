@@ -1129,17 +1129,25 @@ func splitStream(raw []byte) (event []byte, attached []byte, err error) {
 // exactly like one carrying fewer signatures, and treating a missing signature
 // as absent-by-design is how an unwitnessed event gets accepted.
 func parseAttachments(attached []byte) ([]attachment, error) {
-	s := string(attached)
 	var out []attachment
+	if err := parseGroups(string(attached), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// parseGroups is parseAttachments over text. A group inside a group is read
+// where it lies, and every group found is added to out.
+func parseGroups(s string, out *[]attachment) error {
 	for len(s) > 0 {
 		if len(s) < 4 {
-			return nil, fmt.Errorf("the stream ends after %d characters, which is not a "+
+			return fmt.Errorf("the stream ends after %d characters, which is not a "+
 				"complete attachment counter", len(s))
 		}
 		code := s[:2]
 		count, err := b64Int(s[2:4])
 		if err != nil {
-			return nil, fmt.Errorf("the attachment counter %q is not readable: %w", s[:4], err)
+			return fmt.Errorf("the attachment counter %q is not readable: %w", s[:4], err)
 		}
 		s = s[4:]
 		group := attachment{Counter: code, Count: count}
@@ -1149,21 +1157,19 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			// another sequence of groups.
 			size := count * 4
 			if len(s) < size {
-				return nil, fmt.Errorf("the attachment group %q declares %d characters and "+
+				return fmt.Errorf("the attachment group %q declares %d characters and "+
 					"only %d remain, so the stream ends before the attached material is "+
 					"complete", code, size, len(s))
 			}
-			inner, err := parseAttachments([]byte(s[:size]))
-			if err != nil {
-				return nil, err
+			if err := parseGroups(s[:size], out); err != nil {
+				return err
 			}
-			out = append(out, inner...)
 			s = s[size:]
 			continue
 		case counterControllerIdxSigs, counterWitnessIdxSigs:
 			sigs, used, err := readIndexedSigs(code, s, count)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			group.Sigs = sigs
 			s = s[used:]
@@ -1171,7 +1177,7 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			for i := 0; i < count; i++ {
 				need := sizePrefix + sizeCigar
 				if len(s) < need {
-					return nil, fmt.Errorf("the attachment group %q promises %d receipts and "+
+					return fmt.Errorf("the attachment group %q promises %d receipts and "+
 						"the stream ends %d characters into receipt %d, so the attached "+
 						"material is incomplete", code, count, len(s), i+1)
 				}
@@ -1187,16 +1193,16 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			// why it is stated here rather than assumed silently elsewhere.
 			used, err := transReceiptQuadruplesWidth(code, s, count)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			s = s[used:]
 		default:
-			return nil, fmt.Errorf("the attachment group %q is one this validator does not "+
+			return fmt.Errorf("the attachment group %q is one this validator does not "+
 				"know how to read, so the rest of the stream cannot be trusted", code)
 		}
-		out = append(out, group)
+		*out = append(*out, group)
 	}
-	return out, nil
+	return nil
 }
 
 // Indexed Ed25519 signature codes, as keripy 1.3.6's indexing table defines
@@ -1457,6 +1463,7 @@ func ValidateReceipts(stream []byte, event []byte, designated []string) error {
 	}
 
 	seen := 0
+	names := strings.Join(designated, ", ")
 	for _, g := range groups {
 		if g.Counter != counterNonTransReceiptCouples {
 			continue
@@ -1480,8 +1487,7 @@ func ValidateReceipts(stream []byte, event []byte, designated []string) error {
 			if !allowed[couple.Signer] {
 				fs.add(FaultUndesignatedWitness, "the receipt is signed by %s, which is not "+
 					"one of the witnesses this identity designated (%s); only designated "+
-					"witnesses count toward the parsedThreshold", couple.Signer,
-					strings.Join(designated, ", "))
+					"witnesses count toward the parsedThreshold", couple.Signer, names)
 				continue
 			}
 			sig, err := MatterRaw(CodeEd25519Sig, couple.Sig, ed25519.SignatureSize)
