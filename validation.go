@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +21,9 @@ import (
 // Three design choices are worth stating, because each was a decision rather
 // than the obvious thing:
 //
-//  1. A refusal reports EVERY fault it found, not the first. Real tampering
+//  1. A refusal reports EVERY kind of fault it found, not the first fault, and
+//     says how many of a kind there are where it does not describe them all
+//     (see mostOfAKind). Real tampering
 //     usually breaks more than one rule at once — altering a key count both
 //     changes the digest and can break the parsedThreshold — and a validator that
 //     stops at the first fault tells the reader of a log which check happened
@@ -148,10 +152,12 @@ func (f Fault) String() string {
 	return fmt.Sprintf("%s (%s): %s", f.Kind, f.Where, f.Detail)
 }
 
-// ValidationError is a refusal, carrying every fault found.
+// ValidationError is a refusal, carrying every kind of fault found.
 //
-// Every fault rather than the first, because tampering usually breaks several
-// rules at once and reporting only one makes the reader guess at the rest.
+// Every kind rather than the first fault, because tampering usually breaks
+// several rules at once and reporting only one makes the reader guess at the
+// rest. Of one kind the first twenty are described, and one more says how many
+// there are beyond them, so a refusal stays readable however long the log is.
 type ValidationError struct {
 	Faults []Fault
 }
@@ -187,11 +193,24 @@ func (e *ValidationError) Has(kind FaultKind) bool {
 type faults struct {
 	list  []Fault
 	where string
+	// count is how many faults of each kind were found, the ones not in list
+	// among them.
+	count map[FaultKind]int
 }
+
+// mostOfAKind is how many faults of one kind a refusal describes. Every kind
+// found is in it, and how many more of each there are.
+const mostOfAKind = 20
 
 func (fs *faults) at(where string) { fs.where = where }
 
 func (fs *faults) add(kind FaultKind, format string, args ...interface{}) {
+	if fs.count == nil {
+		fs.count = map[FaultKind]int{}
+	}
+	if fs.count[kind]++; fs.count[kind] > mostOfAKind {
+		return
+	}
 	fs.list = append(fs.list, Fault{
 		Kind:   kind,
 		Where:  fs.where,
@@ -203,7 +222,13 @@ func (fs *faults) err() error {
 	if len(fs.list) == 0 {
 		return nil
 	}
-	return &ValidationError{Faults: fs.list}
+	list := slices.Clone(fs.list)
+	for _, kind := range slices.Sorted(maps.Keys(fs.count)) {
+		if more := fs.count[kind] - mostOfAKind; more > 0 {
+			list = append(list, Fault{Kind: kind, Detail: fmt.Sprintf("and %d more of this kind", more)})
+		}
+	}
+	return &ValidationError{Faults: list}
 }
 
 // -----------------------------------------------------------------------------
