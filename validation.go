@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Validation: deciding whether a key history is really this identity's history.
@@ -214,8 +215,49 @@ func (fs *faults) add(kind FaultKind, format string, args ...interface{}) {
 	fs.list = append(fs.list, Fault{
 		Kind:   kind,
 		Where:  fs.where,
-		Detail: fmt.Sprintf(format, args...),
+		Detail: ShortReason(fmt.Sprintf(format, args...)),
 	})
+}
+
+// mostOfAReason is how many bytes of a reason are kept: enough to say what is
+// wrong and where.
+const mostOfAReason = 1000
+
+// ShortReason is why where it is at most 1,000 bytes long, and otherwise its
+// beginning, cut between two characters, with "…" after it. The reason for a
+// refusal can quote what was sent, so each fault's Detail is cut by it, and a
+// program that passes a reason on may cut the whole text by it too.
+func ShortReason(why string) string {
+	if len(why) <= mostOfAReason {
+		return why
+	}
+	end := mostOfAReason
+	for range utf8.UTFMax - 1 {
+		if !utf8.RuneStart(why[end]) {
+			end--
+		}
+	}
+	return why[:end] + "…"
+}
+
+// shortened is an error whose text is cut by ShortReason.
+type shortened struct {
+	text string
+	err  error
+}
+
+func (e *shortened) Error() string { return e.text }
+func (e *shortened) Unwrap() error { return e.err }
+
+// shortError is err, with its text cut by ShortReason where it is long.
+func shortError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if text := err.Error(); len(text) > mostOfAReason {
+		return &shortened{ShortReason(text), err}
+	}
+	return err
 }
 
 func (fs *faults) err() error {
@@ -491,6 +533,11 @@ var messageTypes = map[string]bool{
 // which is a different statement from "this event is not allowed", and a caller
 // that cannot tell them apart cannot tell a corrupt file from an attack.
 func ParseEvent(raw []byte) (*Event, error) {
+	ev, err := parseEvent(raw)
+	return ev, shortError(err)
+}
+
+func parseEvent(raw []byte) (*Event, error) {
 	proto, _, err := DetectVersion(raw)
 	if err != nil {
 		return nil, fmt.Errorf("not a KERI event: %w", err)

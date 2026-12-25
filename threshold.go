@@ -416,10 +416,10 @@ func (t *parsedThreshold) satisfiedBy(at map[int]bool) bool {
 func SatisfiesThreshold(threshold json.RawMessage, positions []int) (bool, error) {
 	t, err := parseThreshold(threshold)
 	if err != nil {
-		return false, err
+		return false, shortError(err)
 	}
 	if err := t.reachable(); err != nil {
-		return false, err
+		return false, shortError(err)
 	}
 	at := make(map[int]bool, len(positions))
 	for _, p := range positions {

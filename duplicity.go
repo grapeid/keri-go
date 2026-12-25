@@ -152,9 +152,9 @@ func (w *Watcher) verifyAgainstEstablishedKeys(message []byte) error {
 	w.mu.Unlock()
 
 	if len(keys) == 0 {
-		return fmt.Errorf("%s has established no keys this watcher has seen, so an "+
+		return shortError(fmt.Errorf("%s has established no keys this watcher has seen, so an "+
 			"event carrying none of its own cannot be checked; refusing to record it "+
-			"as evidence", ev.Identifier)
+			"as evidence", ev.Identifier))
 	}
 	groups, err := parseAttachments(attached)
 	if err != nil {
@@ -191,9 +191,9 @@ func (w *Watcher) verifyRotation(ev *Event, message []byte) error {
 	w.mu.Unlock()
 
 	if prior == nil {
-		return fmt.Errorf("this watcher has seen no establishment event of %s before sn %d, "+
+		return shortError(fmt.Errorf("this watcher has seen no establishment event of %s before sn %d, "+
 			"so whether the keys that signed this rotation were committed to cannot be "+
-			"checked; refusing to record it as evidence", ev.Identifier, ev.SN)
+			"checked; refusing to record it as evidence", ev.Identifier, ev.SN))
 	}
 	_, attached, err := splitStream(message)
 	if err != nil {

@@ -288,7 +288,7 @@ func canonicalJSONObject(raw []byte, what string) (json.RawMessage, error) {
 				return nil, fmt.Errorf("%s of an exchange message is not JSON", what)
 			}
 			if top.keys[name] {
-				return nil, fmt.Errorf("%s of an exchange message names the field %q twice, so readers would disagree on what it says", what, name)
+				return nil, shortError(fmt.Errorf("%s of an exchange message names the field %q twice, so readers would disagree on what it says", what, name))
 			}
 			top.keys[name] = true
 			if top.n > 0 {
@@ -313,7 +313,7 @@ func canonicalJSONObject(raw []byte, what string) (json.RawMessage, error) {
 			continue
 		case json.Number:
 			if !exchangeInteger.MatchString(string(v)) {
-				return nil, fmt.Errorf("%s of an exchange message holds the number %s: only an integer in its one spelling is carried", what, v)
+				return nil, shortError(fmt.Errorf("%s of an exchange message holds the number %s: only an integer in its one spelling is carried", what, v))
 			}
 			out.WriteString(string(v))
 		case string:
@@ -421,7 +421,7 @@ func VerifyExchange(raw []byte) (*Exchange, error) {
 		return nil, fmt.Errorf("an exchange message has nothing after it")
 	}
 	if w.T != ilkExchange {
-		return nil, fmt.Errorf("this is a %q message, not an exchange message", w.T)
+		return nil, shortError(fmt.Errorf("this is a %q message, not an exchange message", w.T))
 	}
 	if w.D == "" || w.I == "" || w.R == "" || w.DT == "" {
 		return nil, fmt.Errorf("an exchange message carries an identifier, a sender, a route and a date")
@@ -441,7 +441,7 @@ func VerifyExchange(raw []byte) (*Exchange, error) {
 			return nil, err
 		}
 		if !bytes.Equal(canon, f.raw) {
-			return nil, fmt.Errorf("%s of the exchange message is not in its one spelling: keripy writes it %s", f.what, canon)
+			return nil, shortError(fmt.Errorf("%s of the exchange message is not in its one spelling: keripy writes it %s", f.what, canon))
 		}
 	}
 	// Embedded events are not read here, and a message that carries some is
@@ -506,7 +506,7 @@ func SignExchange(raw []byte, key ed25519.PrivateKey) ([]byte, error) {
 		return nil, err
 	}
 	if ex.Sender != sender {
-		return nil, fmt.Errorf("the key does not belong to the message's sender, %s", ex.Sender)
+		return nil, shortError(fmt.Errorf("the key does not belong to the message's sender, %s", ex.Sender))
 	}
 	cigar, err := MatterQB64(CodeEd25519Sig, ed25519.Sign(key, raw))
 	if err != nil {
