@@ -168,7 +168,7 @@ func VerifyReply(raw []byte) (*Reply, error) {
 		return nil, fmt.Errorf("this is not a readable reply: %w", err)
 	}
 	if w.T != ilkReply {
-		return nil, fmt.Errorf("this is a %q message, not a reply", w.T)
+		return nil, shortError(fmt.Errorf("this is a %q message, not a reply", w.T))
 	}
 	if w.D == "" {
 		return nil, fmt.Errorf("the reply carries no identifier")

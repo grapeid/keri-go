@@ -70,7 +70,7 @@ func (e *Event) Seals() ([]Seal, error) {
 		}
 		sn, err := canonicalHex(w.S)
 		if err != nil {
-			return nil, fmt.Errorf("a seal for %s has an unreadable sequence number: %w", w.I, err)
+			return nil, shortError(fmt.Errorf("a seal for %s has an unreadable sequence number: %w", w.I, err))
 		}
 		out = append(out, Seal{Identifier: w.I, SN: sn, SAID: w.D})
 	}
@@ -100,9 +100,9 @@ func ValidateDelegation(delegated []byte, delegatorKEL [][]byte) error {
 			"authorise", ev.Ilk)
 	}
 	if len(delegatorKEL) == 0 {
-		return fmt.Errorf("no delegator key log was supplied, so whether %s was "+
+		return shortError(fmt.Errorf("no delegator key log was supplied, so whether %s was "+
 			"authorised cannot be established — treat it as unauthorised rather "+
-			"than as valid", ev.Identifier)
+			"than as valid", ev.Identifier))
 	}
 
 	// The approval is only worth as much as the log it sits in.
@@ -120,8 +120,8 @@ func ValidateDelegation(delegated []byte, delegatorKEL [][]byte) error {
 	// identity and answering "authorised" would be answering a question nobody
 	// asked.
 	if ev.Ilk == "dip" && ev.Delegator != "" && ev.Delegator != delegator.Identifier {
-		return fmt.Errorf("the event names %s as its delegator but the key log supplied "+
-			"is %s", ev.Delegator, delegator.Identifier)
+		return shortError(fmt.Errorf("the event names %s as its delegator but the key log supplied "+
+			"is %s", ev.Delegator, delegator.Identifier))
 	}
 
 	for _, raw := range delegatorKEL {
@@ -149,8 +149,8 @@ func ValidateDelegation(delegated []byte, delegatorKEL [][]byte) error {
 		}
 	}
 
-	return fmt.Errorf("%s at sn %d (%s) is not anchored anywhere in %s's key log, so the "+
-		"delegation is unauthorised", ev.Identifier, ev.SN, ev.SAID, delegator.Identifier)
+	return shortError(fmt.Errorf("%s at sn %d (%s) is not anchored anywhere in %s's key log, so the "+
+		"delegation is unauthorised", ev.Identifier, ev.SN, ev.SAID, delegator.Identifier))
 }
 
 // ValidateDelegationSigned is ValidateDelegation over a delegator log that

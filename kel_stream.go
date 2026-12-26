@@ -1,6 +1,7 @@
 package keri
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 )
@@ -64,32 +65,35 @@ func ExportKEL(messages [][]byte) ([]byte, error) {
 //
 // Every message is returned with its attachments, exactly as it appeared, so
 // what comes out can be handed straight to ValidateSignedKEL. Re-serialising
-// would risk changing a byte that a signature covers.
+// would risk changing a byte that a signature covers. Each message is a copy
+// of its own.
 func ParseKELStream(stream []byte) ([][]byte, error) {
 	if len(stream) == 0 {
 		return nil, fmt.Errorf("there is no stream to read")
 	}
 	var out [][]byte
-	rest := stream
-	for len(rest) > 0 {
+	text := string(stream)
+	for at := 0; ; {
 		// Leading whitespace between messages is tolerated: a stream may have
 		// been through a tool that pretty-printed it.
-		trimmed := strings.TrimLeft(string(rest), " \t\r\n")
-		if trimmed == "" {
+		at = len(text) - len(strings.TrimLeft(text[at:], " \t\r\n"))
+		if at == len(text) {
 			break
 		}
-		rest = []byte(trimmed)
-
-		event, after, err := splitStream(rest)
+		event, _, err := splitStream(stream[at:])
 		if err != nil {
 			return nil, fmt.Errorf("message %d: %w", len(out), err)
 		}
-		width, err := attachmentWidth(after)
+		end := at + len(event)
+		width, err := attachmentWidth(text[end:])
 		if err != nil {
 			return nil, fmt.Errorf("message %d: %w", len(out), err)
 		}
-		out = append(out, rest[:len(event)+width])
-		rest = after[width:]
+		end += width
+		// A copy of its own, so a caller that writes to a message changes
+		// neither another message nor the stream.
+		out = append(out, bytes.Clone(stream[at:end]))
+		at = end
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("the stream holds no messages")
@@ -105,7 +109,7 @@ func ParseKELStream(stream []byte) ([][]byte, error) {
 // at a guessed offset reads the remainder of the stream as something it is not,
 // and the resulting events would be malformed in ways that look like corruption
 // rather than like a parser bug.
-func attachmentWidth(s []byte) (int, error) {
+func attachmentWidth(s string) (int, error) {
 	used := 0
 	for used < len(s) {
 		// An event begins the next message; attachments are over.
@@ -122,13 +126,13 @@ func attachmentWidth(s []byte) (int, error) {
 			return 0, fmt.Errorf("the stream ends after %d characters, which is not a "+
 				"complete attachment counter", len(remaining))
 		}
-		code := string(remaining[:2])
-		count, err := b64Int(string(remaining[2:4]))
+		code := remaining[:2]
+		count, err := b64Int(remaining[2:4])
 		if err != nil {
 			return 0, fmt.Errorf("the attachment counter %q is not readable: %w",
 				remaining[:4], err)
 		}
-		body, err := groupBodyWidth(code, count, string(remaining[4:]))
+		body, err := groupBodyWidth(code, count, remaining[4:])
 		if err != nil {
 			return 0, err
 		}

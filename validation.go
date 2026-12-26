@@ -4,8 +4,11 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Validation: deciding whether a key history is really this identity's history.
@@ -19,7 +22,9 @@ import (
 // Three design choices are worth stating, because each was a decision rather
 // than the obvious thing:
 //
-//  1. A refusal reports EVERY fault it found, not the first. Real tampering
+//  1. A refusal reports EVERY kind of fault it found, not the first fault, and
+//     says how many of a kind there are where it does not describe them all
+//     (see mostOfAKind). Real tampering
 //     usually breaks more than one rule at once — altering a key count both
 //     changes the digest and can break the parsedThreshold — and a validator that
 //     stops at the first fault tells the reader of a log which check happened
@@ -93,6 +98,10 @@ const (
 	// is, an entry that is not a canonical non-transferable identifier, or one
 	// witness named twice.
 	FaultWitnessListInvalid FaultKind = "witness-list-invalid"
+	// FaultTooManyWitnessNames is a log whose witness lists together name more
+	// witnesses than are checked (see mostWitnessNames). It is no verdict on
+	// who wrote the log: nothing from that event on was judged.
+	FaultTooManyWitnessNames FaultKind = "too-many-witness-names"
 	// FaultKeyListInvalid is an establishment event that lists one signing key
 	// twice in k, or one next-key digest twice in n, so that one key could
 	// count twice toward a threshold.
@@ -148,10 +157,12 @@ func (f Fault) String() string {
 	return fmt.Sprintf("%s (%s): %s", f.Kind, f.Where, f.Detail)
 }
 
-// ValidationError is a refusal, carrying every fault found.
+// ValidationError is a refusal, carrying every kind of fault found.
 //
-// Every fault rather than the first, because tampering usually breaks several
-// rules at once and reporting only one makes the reader guess at the rest.
+// Every kind rather than the first fault, because tampering usually breaks
+// several rules at once and reporting only one makes the reader guess at the
+// rest. Of one kind the first twenty are described, and one more says how many
+// there are beyond them, so a refusal stays readable however long the log is.
 type ValidationError struct {
 	Faults []Fault
 }
@@ -187,23 +198,83 @@ func (e *ValidationError) Has(kind FaultKind) bool {
 type faults struct {
 	list  []Fault
 	where string
+	// count is how many faults of each kind were found, the ones not in list
+	// among them.
+	count map[FaultKind]int
 }
+
+// mostOfAKind is how many faults of one kind a refusal describes. Every kind
+// found is in it, and how many more of each there are.
+const mostOfAKind = 20
 
 func (fs *faults) at(where string) { fs.where = where }
 
 func (fs *faults) add(kind FaultKind, format string, args ...interface{}) {
+	if fs.count == nil {
+		fs.count = map[FaultKind]int{}
+	}
+	if fs.count[kind]++; fs.count[kind] > mostOfAKind {
+		return
+	}
 	fs.list = append(fs.list, Fault{
 		Kind:   kind,
 		Where:  fs.where,
-		Detail: fmt.Sprintf(format, args...),
+		Detail: ShortReason(fmt.Sprintf(format, args...)),
 	})
+}
+
+// mostOfAReason is how many bytes of a reason are kept: enough to say what is
+// wrong and where.
+const mostOfAReason = 1000
+
+// ShortReason is why where it is at most 1,000 bytes long, and otherwise its
+// beginning, cut between two characters, with "…" after it. The reason for a
+// refusal can quote what was sent, so each fault's Detail is cut by it, and a
+// program that passes a reason on may cut the whole text by it too.
+func ShortReason(why string) string {
+	if len(why) <= mostOfAReason {
+		return why
+	}
+	end := mostOfAReason
+	for range utf8.UTFMax - 1 {
+		if !utf8.RuneStart(why[end]) {
+			end--
+		}
+	}
+	return why[:end] + "…"
+}
+
+// shortened is an error whose text is cut by ShortReason.
+type shortened struct {
+	text string
+	err  error
+}
+
+func (e *shortened) Error() string { return e.text }
+func (e *shortened) Unwrap() error { return e.err }
+
+// shortError is err, with its text cut by ShortReason where it is long.
+func shortError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if text := err.Error(); len(text) > mostOfAReason {
+		return &shortened{ShortReason(text), err}
+	}
+	return err
 }
 
 func (fs *faults) err() error {
 	if len(fs.list) == 0 {
 		return nil
 	}
-	return &ValidationError{Faults: fs.list}
+	list := slices.Clone(fs.list)
+	for _, kind := range slices.Sorted(maps.Keys(fs.count)) {
+		if more := fs.count[kind] - mostOfAKind; more > 0 {
+			list = append(list, Fault{Kind: kind, Detail: fmt.Sprintf("and %d more of this kind", more)})
+		}
+	}
+	return &ValidationError{Faults: list}
 }
 
 // -----------------------------------------------------------------------------
@@ -466,6 +537,11 @@ var messageTypes = map[string]bool{
 // which is a different statement from "this event is not allowed", and a caller
 // that cannot tell them apart cannot tell a corrupt file from an attack.
 func ParseEvent(raw []byte) (*Event, error) {
+	ev, err := parseEvent(raw)
+	return ev, shortError(err)
+}
+
+func parseEvent(raw []byte) (*Event, error) {
 	proto, _, err := DetectVersion(raw)
 	if err != nil {
 		return nil, fmt.Errorf("not a KERI event: %w", err)
@@ -864,6 +940,7 @@ func checkThresholds(fs *faults, ev *Event) {
 //     Whether the keys that actually signed do is ValidateSignedKEL's
 //     question, because it needs the signatures
 //   - a rotation's witness changes refer to witnesses that are actually there
+//   - the witness lists together name at most mostWitnessNames witnesses
 //
 // Two things it deliberately does NOT check, stated here because a caller who
 // mistook this verdict for either of them would be trusting something nobody
@@ -895,6 +972,11 @@ func ValidateKEL(events [][]byte) error {
 		}
 		fs.at(fmt.Sprintf("event %d (%s at sn %d)", idx, ev.Ilk, ev.SN))
 		state = advance(fs, state, ev, nil, false).state
+		if fs.count[FaultTooManyWitnessNames] > 0 {
+			// The list in force is not known from here on, so nothing after
+			// it can be judged.
+			return fs.err()
+		}
 	}
 	return fs.err()
 }
@@ -924,19 +1006,19 @@ func checkPrecommitment(fs *faults, ev *Event, committed []string, th *parsedThr
 		fs.add(FaultKeyNotPrecommitted, "a rotation must present the keys it is rotating to")
 		return
 	}
-	places := make(map[string][]int, len(committed))
-	for i, d := range committed {
-		places[d] = append(places[d], i)
-	}
-	openable := make(map[int]bool, len(ev.Keys))
+	listed := make(map[string]bool, len(ev.Keys))
 	for _, key := range ev.Keys {
 		digest, err := Blake3SAID([]byte(key))
 		if err != nil {
 			fs.add(FaultKeyNotPrecommitted, "the key %s could not be digested: %v", key, err)
 			continue
 		}
-		for _, p := range places[digest] {
-			openable[p] = true
+		listed[digest] = true
+	}
+	openable := make(map[int]bool, len(ev.Keys))
+	for i, d := range committed {
+		if listed[d] {
+			openable[i] = true
 		}
 	}
 	if !th.satisfiedBy(openable) {
@@ -944,8 +1026,21 @@ func checkPrecommitment(fs *faults, ev *Event, committed []string, th *parsedThr
 			"could open only %d of the %d keys the previous establishment event committed "+
 			"to (%s), which does not meet the next threshold it set, so whoever holds "+
 			"these keys cannot take over this identity", len(openable), len(committed),
-			strings.Join(committed, ", "))
+			firstOf(committed))
 	}
+}
+
+// mostNames is how many digests a reason names: few enough that the sentence
+// around them stays whole within mostOfAReason.
+const mostNames = 15
+
+// firstOf is names for a reason: the first of them, and how many more there are.
+func firstOf(names []string) string {
+	more := len(names) - mostNames
+	if more <= 0 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:mostNames], ", "), more)
 }
 
 // checkWitnessIdentifiers holds each witness list an event names to two rules:
@@ -1129,17 +1224,25 @@ func splitStream(raw []byte) (event []byte, attached []byte, err error) {
 // exactly like one carrying fewer signatures, and treating a missing signature
 // as absent-by-design is how an unwitnessed event gets accepted.
 func parseAttachments(attached []byte) ([]attachment, error) {
-	s := string(attached)
 	var out []attachment
+	if err := parseGroups(string(attached), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// parseGroups is parseAttachments over text. A group inside a group is read
+// where it lies, and every group found is added to out.
+func parseGroups(s string, out *[]attachment) error {
 	for len(s) > 0 {
 		if len(s) < 4 {
-			return nil, fmt.Errorf("the stream ends after %d characters, which is not a "+
+			return fmt.Errorf("the stream ends after %d characters, which is not a "+
 				"complete attachment counter", len(s))
 		}
 		code := s[:2]
 		count, err := b64Int(s[2:4])
 		if err != nil {
-			return nil, fmt.Errorf("the attachment counter %q is not readable: %w", s[:4], err)
+			return fmt.Errorf("the attachment counter %q is not readable: %w", s[:4], err)
 		}
 		s = s[4:]
 		group := attachment{Counter: code, Count: count}
@@ -1149,21 +1252,19 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			// another sequence of groups.
 			size := count * 4
 			if len(s) < size {
-				return nil, fmt.Errorf("the attachment group %q declares %d characters and "+
+				return fmt.Errorf("the attachment group %q declares %d characters and "+
 					"only %d remain, so the stream ends before the attached material is "+
 					"complete", code, size, len(s))
 			}
-			inner, err := parseAttachments([]byte(s[:size]))
-			if err != nil {
-				return nil, err
+			if err := parseGroups(s[:size], out); err != nil {
+				return err
 			}
-			out = append(out, inner...)
 			s = s[size:]
 			continue
 		case counterControllerIdxSigs, counterWitnessIdxSigs:
 			sigs, used, err := readIndexedSigs(code, s, count)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			group.Sigs = sigs
 			s = s[used:]
@@ -1171,7 +1272,7 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			for i := 0; i < count; i++ {
 				need := sizePrefix + sizeCigar
 				if len(s) < need {
-					return nil, fmt.Errorf("the attachment group %q promises %d receipts and "+
+					return fmt.Errorf("the attachment group %q promises %d receipts and "+
 						"the stream ends %d characters into receipt %d, so the attached "+
 						"material is incomplete", code, count, len(s), i+1)
 				}
@@ -1187,16 +1288,16 @@ func parseAttachments(attached []byte) ([]attachment, error) {
 			// why it is stated here rather than assumed silently elsewhere.
 			used, err := transReceiptQuadruplesWidth(code, s, count)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			s = s[used:]
 		default:
-			return nil, fmt.Errorf("the attachment group %q is one this validator does not "+
+			return fmt.Errorf("the attachment group %q is one this validator does not "+
 				"know how to read, so the rest of the stream cannot be trusted", code)
 		}
-		out = append(out, group)
+		*out = append(*out, group)
 	}
-	return out, nil
+	return nil
 }
 
 // Indexed Ed25519 signature codes, as keripy 1.3.6's indexing table defines
@@ -1457,6 +1558,7 @@ func ValidateReceipts(stream []byte, event []byte, designated []string) error {
 	}
 
 	seen := 0
+	names := strings.Join(designated, ", ")
 	for _, g := range groups {
 		if g.Counter != counterNonTransReceiptCouples {
 			continue
@@ -1480,8 +1582,7 @@ func ValidateReceipts(stream []byte, event []byte, designated []string) error {
 			if !allowed[couple.Signer] {
 				fs.add(FaultUndesignatedWitness, "the receipt is signed by %s, which is not "+
 					"one of the witnesses this identity designated (%s); only designated "+
-					"witnesses count toward the parsedThreshold", couple.Signer,
-					strings.Join(designated, ", "))
+					"witnesses count toward the parsedThreshold", couple.Signer, names)
 				continue
 			}
 			sig, err := MatterRaw(CodeEd25519Sig, couple.Sig, ed25519.SignatureSize)
